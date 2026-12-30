@@ -227,6 +227,68 @@ Sales, Earnings, Reviews, Profile.
 - Reviews page is read-only: average rating, 5→1 distribution, and the
   seller's published reviews with verified-purchase badges.
 
+## Checkout & SSLCommerz Payments
+
+- `POST /api/v1/orders/checkout` (JWT) builds a `pending_payment` order from
+  the buyer's embedded cart, re-validating availability and re-pricing every
+  item from MongoDB (client amounts are never accepted — strict schema).
+  Line items are immutable snapshots (title, prices, seller at purchase
+  time); subtotal/discount/grand total are computed server-side and the cart
+  is cleared. `GET /orders/me[/:id]` lists the buyer's own orders.
+- `POST /api/v1/payments/initiate` (JWT, buyer must own the order) creates a
+  server-generated `tran_id`, records an `initiated` payment transaction, and
+  starts an SSLCommerz session (form POST to the gateway with server-side
+  store credentials, `SSLCOMMERZ_STORE_ID`/`SSLCOMMERZ_STORE_PASSWORD` env).
+  Returns the gateway redirect URL; sandbox/live and base URL are env-driven
+  (`SSLCOMMERZ_IS_SANDBOX`, `SSLCOMMERZ_BASE_URL`).
+- Callbacks `POST /payments/sslcommerz/{success,fail,cancel,ipn}`: browser
+  callbacks redirect (303) to `/checkout/result?status=…&order=…&id=…`; IPN
+  answers JSON. **Orders become paid only after validation through the
+  SSLCommerz validation API** (tran_id, amount, currency, and signature-side
+  status must all match the stored transaction). Invalid/wrong-amount
+  callbacks mark the transaction failed and leave the order pending for
+  retry; duplicate callbacks are idempotent (no double sales counting, via
+  an atomic pending→paid transition). Failed/cancelled attempts keep the
+  order payable with a fresh transaction. Client-supplied amounts/statuses
+  are never trusted. Automated seller payouts are out of scope.
+- Client: `/checkout` (subtotal/discount/total review → gateway redirect)
+  and `/checkout/result` (re-fetches the order by id with the buyer's JWT
+  and displays the DB-confirmed status, with a retry-payment action for
+  still-pending orders).
+
+### Stripe (alternative gateway)
+
+Stripe Checkout is integrated server-side via the official `stripe` SDK as an
+independent alternative to SSLCommerz (both remain available;
+`GET /api/v1/payments/methods` reports which are configured, and checkout
+lets the buyer pick). Sessions are created server-side from the stored order
+amount (`POST /payments/initiate` with `provider: "stripe"`); the session id
+and PaymentIntent id are stored on the existing embedded payment transaction
+(`provider: "stripe"`, `transactionId` = Checkout Session id,
+`gatewayReference` = PaymentIntent id). Paid status is applied **only** from
+signature-verified webhooks (`POST /api/v1/payments/stripe/webhook`, raw body
+mounted before the JSON parser): `checkout.session.completed`
+(`payment_status=paid`), `async_payment_succeeded`, and
+`payment_intent.succeeded` finalize through the same atomic
+pending→paid transition as SSLCommerz (amount/currency/metadata checked
+against the stored transaction, duplicates idempotent);
+`async_payment_failed`/expiry mark the transaction failed/cancelled and
+leave the order payable. Success/cancel return to `/checkout/result`.
+
+**Eligibility (important):** as of the Stripe global-availability page,
+Bangladesh is **not** a supported merchant country, so a Bangladesh-based
+account cannot onboard directly; production use requires an entity in a
+supported country (e.g. a US company via Stripe Atlas) with local payout
+banking. BDT is also not a chargeable Stripe currency, so Stripe charges use
+`STRIPE_CURRENCY` (default `usd`) and convert BDT totals only via the
+explicit `STRIPE_BDT_PER_USD` rate. Until an eligible account exists, Stripe
+stays optional/unconfigured (503 on initiation, hidden/disabled in checkout)
+and SSLCommerz remains the production gateway for Bangladesh. Setup:
+`STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` from the Dashboard, register
+the webhook endpoint `<PUBLIC_API_URL>/api/v1/payments/stripe/webhook` for
+the checkout-session/payment-intent events above, and test locally with
+`stripe listen --forward-to localhost:5000/api/v1/payments/stripe/webhook`.
+
 ## Authentication
 
 Better Auth (MongoDB adapter, its own `user`/`session`/`account`/`verification`
