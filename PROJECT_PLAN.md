@@ -204,6 +204,29 @@ roles, prices, payment status, or ownership facts.
   signing in (email or Google); `/cart` shows the saved cart with subtotal
   (checkout itself is a later stage).
 
+## Seller Dashboard (`/dashboard/seller`)
+
+Layout with responsive sidebar (desktop) + scrollable top navigation (mobile),
+gated server-side by `verifySeller` (DB role) and client-side by the same
+check — pending/rejected applicants see their application status instead.
+Pages: Overview, Add Product, My Products (+ edit at `products/:id/edit`),
+Sales, Earnings, Reviews, Profile.
+
+- Analytics endpoints (`/api/v1/seller/stats/overview|monthly|best-selling`,
+  `/seller/sales`, `/seller/reviews`) aggregate in MongoDB over **verified
+  paid orders only** (status paid/delivered + a successful payment
+  transaction), using immutable order-item snapshots scoped to the seller.
+  Earnings: gross, 10% commission, 90% net. Monthly series zero-fills gaps.
+- Product CRUD reuses the seller product APIs with ownership checks and
+  rejection reasons surfaced in My Products; uploads go through
+  `POST /api/v1/uploads/image` (public image hosting; JPEG/PNG/WebP/GIF/AVIF,
+  ≤5 MB default) and `POST /api/v1/uploads/file` (private Cloudflare R2 via
+  S3 API; allow-listed extensions, ≤200 MB default). Both return 503 until
+  `IMAGE_HOSTING_API_KEY` / `R2_*` env vars are configured (see
+  `server/.env.example`); the product form also accepts pasted image URLs.
+- Reviews page is read-only: average rating, 5→1 distribution, and the
+  seller's published reviews with verified-purchase badges.
+
 ## Authentication
 
 Better Auth (MongoDB adapter, its own `user`/`session`/`account`/`verification`
