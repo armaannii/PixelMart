@@ -327,6 +327,27 @@ domain API stays under `/api/v1`. Client auth uses the official
 - Required env (server): `BETTER_AUTH_SECRET` (≥32 chars), `BETTER_AUTH_URL`,
   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — all required in production.
 
+## Buyer Dashboard (`/dashboard/buyer`)
+
+Same responsive sidebar/top-navigation pattern as the seller dashboard,
+gated to signed-in users (guests redirect to login with a return path).
+Pages: Overview, My Purchases, My Reviews, Profile. All data is the buyer's
+own, scoped by the JWT subject against MongoDB:
+
+- `GET /api/v1/buyer/stats/overview` aggregates verified purchases only
+  (paid/delivered + successful transaction): total purchases, total spent,
+  distinct downloadable products, review count, recent purchases, and recent
+  downloads (from embedded `downloadEvents`).
+- `GET /api/v1/buyer/eligible-products` lists purchased products the buyer
+  has not reviewed yet (latest qualifying order per product) for the
+  My Reviews page, which also provides edit/delete for existing reviews.
+- Purchases page shows order ID, date, products, amount, payment status,
+  and order status in a responsive table with an expandable detail panel
+  (sanitized transaction history + per-item downloads) fed by
+  `GET /orders/me/:id`.
+- Profile edits name/avatar/bio/phone via `PATCH /auth/me`; email, role,
+  and account status render read-only.
+
 ## Downloads & Reviews
 
 - Downloads (`GET /api/v1/downloads/:productId[/access]`, JWT): only a verified
