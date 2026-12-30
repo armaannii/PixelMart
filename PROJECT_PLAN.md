@@ -15,7 +15,7 @@ No business features are implemented yet.
 | Auth       | Better Auth (MongoDB adapter, Google OAuth, JWT plugin) — later stages                    |
 | Payments   | SSLCommerz — later stages                                                                 |
 | AI         | Gemini API — later stages                                                                 |
-| Storage    | Public images via an image hosting service; private files via Cloudflare R2 — later stages |
+| Storage    | Public images via an image hosting service; private files via Supabase Storage (S3-compatible, `S3_*` env) |
 
 ## Repository Layout
 
@@ -157,7 +157,7 @@ Exactly six marketplace collections — no more. Each lives in its module as
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `users`              | `authUserId` (unique, links to Better Auth), `email`/`name`, `role` (`Admin`/`Seller`/`Buyer`), `accountStatus`, embedded `cart[]`, `wishlist[]`                         | Cart/wishlist reference `products`. A seller is a user with role `Seller` — no separate collection. |
 | `categories`         | `name`/`slug` (both unique), `isActive`, `sortOrder`                                                                                                                      | Flat taxonomy; each product belongs to one category.                                               |
-| `products`           | `name`, `slug` (unique), `price` + optional `discountPrice` (< price), `status` (`Pending`/`Approved`/`Rejected`/`Archived`), `thumbnailUrl`/preview images, `digitalFile` (R2 `storageKey`, `fileType`, `fileSize`), tags, `rejectionReason` | `seller` → `users`, `category` → `categories`. Denormalized `rating`, `reviewsCount`, `totalSales` maintained by review/order services. |
+| `products`           | `name`, `slug` (unique), `price` + optional `discountPrice` (< price), `status` (`Pending`/`Approved`/`Rejected`/`Archived`), `thumbnailUrl`/preview images, `digitalFile` (S3 `storageKey`, `fileType`, `fileSize`), tags, `rejectionReason` | `seller` → `users`, `category` → `categories`. Denormalized `rating`, `reviewsCount`, `totalSales` maintained by review/order services. |
 | `orders`             | `orderNumber` (unique), `buyer` + immutable buyer snapshot, totals + `currency`, `status` (`pending_payment`→`paid`→`delivered`, `cancelled`/`refunded`/`failed`)       | `items[]` are immutable snapshots (product/seller refs + title, price, quantity at purchase). `paymentTransactions[]` embed each SSLCommerz attempt. One order may span several sellers (seller lives on the item). |
 | `reviews`            | `rating` (integer 1–5), `body`, `verifiedPurchase`, `status` (`published`/`hidden`)                                                                                      | `product` + `buyer` unique (one review per buyer per product); optional `order` ref proving a verified purchase — set only by the review service. |
 | `sellerApplications` | store/contact fields, `status` (`pending`/`approved`/`rejected` + required rejection reason), `reviewedBy`/`reviewedAt`                                                 | `applicant` → `users`; approval promotes that user's role to `Seller`. Partial unique index allows only one pending application per applicant. |
@@ -220,9 +220,11 @@ Sales, Earnings, Reviews, Profile.
 - Product CRUD reuses the seller product APIs with ownership checks and
   rejection reasons surfaced in My Products; uploads go through
   `POST /api/v1/uploads/image` (public image hosting; JPEG/PNG/WebP/GIF/AVIF,
-  ≤5 MB default) and `POST /api/v1/uploads/file` (private Cloudflare R2 via
-  S3 API; allow-listed extensions, ≤200 MB default). Both return 503 until
-  `IMAGE_HOSTING_API_KEY` / `R2_*` env vars are configured (see
+  ≤5 MB default) and `POST /api/v1/uploads/file` (private files in Supabase
+  Storage via the S3 protocol — `S3_ENDPOINT`/`S3_REGION`/`S3_ACCESS_KEY_ID`/
+  `S3_SECRET_ACCESS_KEY`/`S3_BUCKET_NAME`, path-style addressing). Both upload
+  routes return 503 until `IMAGE_HOSTING_API_KEY` / `S3_*` env vars are
+  configured (see
   `server/.env.example`); the product form also accepts pasted image URLs.
 - Reviews page is read-only: average rating, 5→1 distribution, and the
   seller's published reviews with verified-purchase badges.
@@ -324,6 +326,30 @@ domain API stays under `/api/v1`. Client auth uses the official
   and email in the body are rejected).
 - Required env (server): `BETTER_AUTH_SECRET` (≥32 chars), `BETTER_AUTH_URL`,
   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — all required in production.
+
+## Downloads & Reviews
+
+- Downloads (`GET /api/v1/downloads/:productId[/access]`, JWT): only a verified
+  purchaser (paid/delivered order with a successful payment transaction
+  containing the product, buyer matched from the token subject on every
+  request) can download. The API records a `downloadEvents` entry on the
+  order (product, timestamp, IP, user agent — embedded, keeping the six
+  collections) and returns a short-lived pre-signed Supabase S3 URL
+  (`DOWNLOAD_URL_EXPIRES_SECONDS`, default 600s). Sellers/non-purchasers get
+  403. UI: Download button on product details (purchasers only) and per-item
+  buttons on `/orders`.
+- Reviews: only verified purchasers can create (`POST /reviews`, sets
+  `verifiedPurchase` + order ref server-side; sellers cannot review their own
+  products), one per buyer per product (409 on duplicate). Owners can
+  `PATCH`/`DELETE` their own published review; every create/update/delete/
+  moderation recalculates the product's `rating`/`reviewsCount` aggregates
+  from published reviews. Admins moderate via
+  `GET /reviews/admin`, `PATCH /reviews/admin/:id/moderate`
+  (hide requires a reason, recorded with reviewer + timestamp; publish
+  restores), and `DELETE /reviews/admin/:id` (reason required, soft-removes
+  to hidden). Product pages show a write/edit/delete review UI gated by the
+  `GET /reviews/me/product/:productId` eligibility endpoint; the seller
+  dashboard Reviews page remains read-only.
 
 ## Verification (this stage)
 
