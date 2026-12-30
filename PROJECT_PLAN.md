@@ -157,7 +157,7 @@ Exactly six marketplace collections — no more. Each lives in its module as
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `users`              | `authUserId` (unique, links to Better Auth), `email`/`name`, `role` (`Admin`/`Seller`/`Buyer`), `accountStatus`, embedded `cart[]`, `wishlist[]`                         | Cart/wishlist reference `products`. A seller is a user with role `Seller` — no separate collection. |
 | `categories`         | `name`/`slug` (both unique), `isActive`, `sortOrder`                                                                                                                      | Flat taxonomy; each product belongs to one category.                                               |
-| `products`           | `title`, `slug` (unique), `price`, `status` lifecycle (`draft`→`pending`→`approved`/`rejected`, `archived`), cover/preview image URLs, `digitalFile` (R2 key only), tags | `seller` → `users`, `category` → `categories`. Denormalized `salesCount`, `ratingAverage`, `reviewsCount` maintained by order/review services. |
+| `products`           | `name`, `slug` (unique), `price` + optional `discountPrice` (< price), `status` (`Pending`/`Approved`/`Rejected`/`Archived`), `thumbnailUrl`/preview images, `digitalFile` (R2 `storageKey`, `fileType`, `fileSize`), tags, `rejectionReason` | `seller` → `users`, `category` → `categories`. Denormalized `rating`, `reviewsCount`, `totalSales` maintained by review/order services. |
 | `orders`             | `orderNumber` (unique), `buyer` + immutable buyer snapshot, totals + `currency`, `status` (`pending_payment`→`paid`→`delivered`, `cancelled`/`refunded`/`failed`)       | `items[]` are immutable snapshots (product/seller refs + title, price, quantity at purchase). `paymentTransactions[]` embed each SSLCommerz attempt. One order may span several sellers (seller lives on the item). |
 | `reviews`            | `rating` (integer 1–5), `body`, `verifiedPurchase`, `status` (`published`/`hidden`)                                                                                      | `product` + `buyer` unique (one review per buyer per product); optional `order` ref proving a verified purchase — set only by the review service. |
 | `sellerApplications` | store/contact fields, `status` (`pending`/`approved`/`rejected` + required rejection reason), `reviewedBy`/`reviewedAt`                                                 | `applicant` → `users`; approval promotes that user's role to `Seller`. Partial unique index allows only one pending application per applicant. |
@@ -169,8 +169,25 @@ only links via `authUserId` and holds marketplace profile data.
 Lifecycle/enforcement boundary: models validate shape, enums, ranges, unique
 and partial indexes, and snapshot immutability. Transitions (product approval,
 role promotion on application approval, verified-purchase checks, totals
-recomputation) belong to the future service layer — clients never supply
+recomputation) belong to the service layer — clients never supply
 roles, prices, payment status, or ownership facts.
+
+### Products & Categories API (`/api/v1`)
+
+- Categories: public `GET /categories`, `GET /categories/:slug` (active only);
+  Admin `POST/PATCH/DELETE /categories` (delete blocked with 409 while products
+  reference it). Slugs auto-generate from names; duplicates → 409.
+- Products public: `GET /products` (Approved + active category only; search,
+  category slug/id, tag, effective-price range, sort, pagination) and
+  `GET /products/:slug`. Private `digitalFile` is stripped from public responses.
+- Products seller (`verifySeller`, ownership-checked): `POST /products` (always
+  starts `Pending`; server-owned fields are rejected), `GET/PATCH/DELETE
+  /products/seller[/:id]`. Important edits (name, description, category, prices,
+  images, digital file) to an Approved product return it to `Pending`; edits to a
+  Rejected product resubmit it as `Pending`.
+- Products admin (`verifyAdmin`): `GET /products/admin`,
+  `PATCH /products/admin/:id/approve|reject|archive`, `DELETE /products/admin/:id`.
+  Approval requires a digital file; rejection requires a reason.
 
 ## Authentication
 
