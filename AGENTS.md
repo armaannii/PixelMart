@@ -33,7 +33,7 @@ PixelMart is a multi-vendor digital product marketplace. These rules are permane
 
 ## UI
 
-- Follow accessible, responsive, and consistent UI design.
+- Follow accessible, responsive, animation, and consistent UI design.
 
 ## Verification
 
