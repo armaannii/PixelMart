@@ -193,8 +193,18 @@ domain API stays under `/api/v1`. Client auth uses the official
   password-reset flow.
 - JWT plugin: signed-in clients obtain 15-minute API tokens from
   `/api/auth/token` (payload includes id/email/name/image/role) and verifiers
-  use `/api/auth/jwks`. Future protected routes must still load the
-  marketplace user from the DB and check role/ownership server-side.
+  use `/api/auth/jwks`.
+- Express JWT middleware (`src/common/middleware/verifyToken.ts`): verifies
+  signature (JWKS, EdDSA), issuer, audience, and expiry with `jose`, then loads
+  the marketplace user by token subject from MongoDB. `verifyToken`,
+  `verifyAdmin`, `verifySeller`, and `verifyBuyer` (exact-role guards) attach
+  that DB user as `req.currentUser`; token role claims are never trusted.
+  Missing/invalid/expired tokens → 401, suspended/deactivated accounts →
+  403, wrong role → 403. `requireResourceOwner` / `assertResourceOwnership`
+  (`src/common/utils/ownership.ts`) enforce server-side ownership on
+  protected operations (Admins bypass). Authenticated profile endpoints:
+  `GET/PATCH /api/v1/auth/me` (strict schema — `role`, `accountStatus`, ids,
+  and email in the body are rejected).
 - Required env (server): `BETTER_AUTH_SECRET` (≥32 chars), `BETTER_AUTH_URL`,
   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — all required in production.
 
