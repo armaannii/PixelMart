@@ -348,6 +348,30 @@ own, scoped by the JWT subject against MongoDB:
 - Profile edits name/avatar/bio/phone via `PATCH /auth/me`; email, role,
   and account status render read-only.
 
+## Admin Dashboard (`/dashboard/admin`)
+
+Sidebar/top-navigation layout gated to DB-verified Admins (same responsive
+pattern as the other dashboards); every `/api/v1/admin/*` endpoint also
+enforces `verifyAdmin` (DB role per request). Seller Applications and Reviews
+reuse the existing `/admin/applications` and `/admin/reviews` pages.
+
+- Overview: dynamic user/product counts, verified revenue (paid/delivered
+  orders with a successful transaction only), pending queues, a dual
+  monthly registrations + revenue chart, and category distribution — all
+  MongoDB aggregations (`/admin/stats/overview|monthly|category-distribution`).
+- Users: search/filter/pagination with published counts; role changes and
+  block/unblock (`PATCH /admin/users/:id/role|status`) sync the Better Auth
+  role field. The **only active Admin** cannot be demoted or blocked (409),
+  and admins cannot change their own role/status (403/409) — verified token
+  checks then reject blocked users everywhere.
+- Products: approve/reject (reason required)/archive/delete via the existing
+  admin product endpoints.
+- Orders & Payments: searchable/filterable/paginated lists with payment
+  validation details (provider, transaction/gateway references, amounts,
+  statuses, failure reasons). There is deliberately **no manual payment
+  confirmation** — paid status only ever comes from verified gateway
+  callbacks.
+
 ## Downloads & Reviews
 
 - Downloads (`GET /api/v1/downloads/:productId[/access]`, JWT): only a verified
