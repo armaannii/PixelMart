@@ -188,6 +188,21 @@ roles, prices, payment status, or ownership facts.
 - Products admin (`verifyAdmin`): `GET /products/admin`,
   `PATCH /products/admin/:id/approve|reject|archive`, `DELETE /products/admin/:id`.
   Approval requires a digital file; rejection requires a reason.
+- Explore (`/explore`): all searching/filtering/sorting/pagination runs in
+  MongoDB via the public products API (`search` over name/description/tags,
+  `category`, effective-price range, `minRating`, `fileType`, featured, sort,
+  page/limit — responses carry `total`, `page`, `totalPages`, `limit`). The
+  page URL mirrors every filter (`/explore?search=&category=&minPrice=&…`),
+  so results are shareable and navigable with the back button.
+- Product details (`/products/:slug`): gallery/previews, price/discount,
+  rating + sales, safe file metadata (type/size — never the storage key),
+  tags, seller profile with published count, and published reviews with
+  verified-purchase badges. Buy Now / Add to Cart use the embedded cart API
+  (`GET /cart`, `POST /cart/items`, `DELETE /cart/items/:productId`, all
+  JWT-protected; products must be Approved in an active category). Guests are
+  sent to `/login?returnTo=<product path>` and land back on the product after
+  signing in (email or Google); `/cart` shows the saved cart with subtotal
+  (checkout itself is a later stage).
 
 ## Authentication
 
