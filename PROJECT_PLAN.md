@@ -396,6 +396,29 @@ reuse the existing `/admin/applications` and `/admin/reviews` pages.
   `GET /reviews/me/product/:productId` eligibility endpoint; the seller
   dashboard Reviews page remains read-only.
 
+## AI Recommendations (`/recommendations`)
+
+`POST /api/v1/ai/recommendations` (public, dedicated rate limit via
+`AI_RATE_LIMIT_PER_MINUTE`, strict Zod body: `query` 3–300 chars, `limit` 1–12):
+
+1. **Retrieve** up to 40 candidate products from MongoDB — keyword matches
+   (name/description/tags) among Approved products in active categories,
+   filled with best-selling approved products when the match pool is thin.
+2. **Send only catalog metadata** (id, name, truncated description, category,
+   seller, prices, tags, rating/sales, file type — never storage keys or
+   credentials) to Gemini (`@google/genai` SDK, `GEMINI_API_KEY` server-only,
+   model from `GEMINI_MODEL`, default `gemini-2.5-flash`) with a structured
+   JSON schema response.
+3. **Validate returned IDs against the database**: unknown/invented IDs are
+   dropped, duplicates removed, order preserved, then products are re-fetched
+   (Approved + active category rechecked) so prices/details always come from
+   MongoDB. Each result carries the model's one-sentence explanation.
+4. Missing key → 503; Gemini/parse failures → 502 (never invented products).
+
+The frontend (`/recommendations`, linked from the navbar as “AI Discover”
+and from Explore) provides natural-language search with suggestion chips,
+loading skeletons, per-result explanations, and empty/error states.
+
 ## Verification (this stage)
 
 - `client`: `npm run lint`, `npm run typecheck`, `npm run build`, dev server smoke test.
