@@ -56,14 +56,30 @@ Modular pattern: one folder per module under `src/modules/`, shared code under
 
 ```text
 src/
-  server.ts                          Entry point (listen)
-  app.ts                             Express app: CORS, JSON, routes, error handling
-  config/env.ts                      Environment config (dotenv)
-  common/middleware/errorHandler.ts  Consistent JSON errors + 404 handler
+  server.ts                          Entry point: DB connect, listen, graceful shutdown
+  app.ts                             Helmet, logging, CORS, rate limit, JSON, /api/v1 routes
+  routes/index.ts                    API route aggregation (mounted at /api/v1)
+  config/
+    env.ts                           Zod-validated environment (fails fast on bad vars)
+    database.ts                      Mongoose connection, status, and ping (Atlas via env)
+  common/
+    errors/ApiError.ts               Operational errors (status + message)
+    middleware/
+      errorHandler.ts                Centralized JSON errors + 404 handler
+      validateRequest.ts             Zod validation for body/query/params
+      requestLogger.ts               Method, path, status, duration per request
+    utils/
+      asyncHandler.ts                Forwards rejected promises to the error handler
+      apiResponse.ts                 Consistent success envelope
   modules/health/
-    health.routes.ts                 GET /api/health
+    health.routes.ts                 GET /api/v1/health, GET /api/v1/health/database
     health.controller.ts
+    health.service.ts
+    health.validation.ts             Zod query schema example
 ```
+
+Domain modules follow the same route/controller/service/model/validation
+pattern as they are implemented; no domain models exist yet.
 
 Plus the standard TS/ESLint config files at the root of `server/`.
 
@@ -88,8 +104,10 @@ npm run dev
 Server runs at <http://localhost:5000>. Health check:
 
 ```powershell
-Invoke-RestMethod http://localhost:5000/api/health
-# { success: true, status: "ok", service: "pixelmart-server", timestamp: "..." }
+Invoke-RestMethod http://localhost:5000/api/v1/health
+Invoke-RestMethod http://localhost:5000/api/v1/health/database
+# Health responds without a database; the database endpoint reports
+# connected/disconnected (with ping result) and never exposes the URI.
 ```
 
 ### 2. Client
@@ -123,9 +141,12 @@ See each app's `.env.example`. Copy it (`copy .env.example .env` on the server,
 `copy .env.example .env.local` on the client) and fill in values locally.
 Never commit secrets.
 
-- Server: `PORT`, `NODE_ENV`, `CLIENT_URL`, `MONGODB_URI`, plus Better Auth /
-  Google OAuth placeholders reserved for later stages.
-- Client: `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_APP_NAME`.
+- Server: `PORT`, `NODE_ENV`, `CORS_ORIGINS` (comma-separated), `RATE_LIMIT_WINDOW_MS`,
+  `RATE_LIMIT_MAX`, `MONGODB_URI` (required in production), plus Better Auth /
+  Google OAuth placeholders reserved for later stages. All values are validated
+  with Zod at startup.
+- Client: `NEXT_PUBLIC_API_URL` (`http://localhost:5000/api/v1`), `NEXT_PUBLIC_APP_URL`,
+  `NEXT_PUBLIC_APP_NAME`.
 
 ## Domain (later stages)
 
@@ -136,5 +157,6 @@ Never commit secrets.
 ## Verification (this stage)
 
 - `client`: `npm run lint`, `npm run typecheck`, `npm run build`, dev server smoke test.
-- `server`: `npm run lint`, `npm run typecheck`, `npm run build`, dev server smoke test
-  (`GET /api/health`, plus 404 JSON for an unknown route).
+- `server`: `npm run lint`, `npm run typecheck`, `npm run build`, API smoke tests
+  (`GET /api/v1/health`, `GET /api/v1/health/database`, 400 on invalid query/JSON,
+  404 JSON for an unknown route, CORS/Helmet/rate-limit headers, invalid-env exit).
