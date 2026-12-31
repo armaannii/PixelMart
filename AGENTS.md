@@ -7,7 +7,7 @@ PixelMart is a multi-vendor digital product marketplace. These rules are permane
 - **Client:** Next.js (App Router), TypeScript, Tailwind CSS, shadcn/ui, Motion.
 - **Server:** Express.js, TypeScript, MongoDB, modular architecture.
 - **Auth:** Better Auth with MongoDB adapter, Google OAuth, and JWT plugin.
-- **Payments:** SSLCommerz. **AI:** Gemini API.
+- **Payments:** Stripe (only gateway). **AI:** Gemini API.
 - **Storage:** Public images via an image hosting service; private product files via Supabase Storage (S3-compatible, `S3_*` env vars).
 
 ## Domain

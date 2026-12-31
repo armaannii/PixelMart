@@ -13,7 +13,7 @@ No business features are implemented yet.
 | Client     | Next.js (App Router), TypeScript, Tailwind CSS, shadcn/ui, Motion (later stages)           |
 | Server     | Express.js, TypeScript, MongoDB, modular architecture                                     |
 | Auth       | Better Auth (MongoDB adapter, Google OAuth, JWT plugin) — later stages                    |
-| Payments   | SSLCommerz — later stages                                                                 |
+| Payments   | Stripe Checkout (only gateway)                                                            |
 | AI         | Gemini API — later stages                                                                 |
 | Storage    | Public images via an image hosting service; private files via Supabase Storage (S3-compatible, `S3_*` env) |
 
@@ -158,7 +158,7 @@ Exactly six marketplace collections — no more. Each lives in its module as
 | `users`              | `authUserId` (unique, links to Better Auth), `email`/`name`, `role` (`Admin`/`Seller`/`Buyer`), `accountStatus`, embedded `cart[]`, `wishlist[]`                         | Cart/wishlist reference `products`. A seller is a user with role `Seller` — no separate collection. |
 | `categories`         | `name`/`slug` (both unique), `isActive`, `sortOrder`                                                                                                                      | Flat taxonomy; each product belongs to one category.                                               |
 | `products`           | `name`, `slug` (unique), `price` + optional `discountPrice` (< price), `status` (`Pending`/`Approved`/`Rejected`/`Archived`), `thumbnailUrl`/preview images, `digitalFile` (S3 `storageKey`, `fileType`, `fileSize`), tags, `rejectionReason` | `seller` → `users`, `category` → `categories`. Denormalized `rating`, `reviewsCount`, `totalSales` maintained by review/order services. |
-| `orders`             | `orderNumber` (unique), `buyer` + immutable buyer snapshot, totals + `currency`, `status` (`pending_payment`→`paid`→`delivered`, `cancelled`/`refunded`/`failed`)       | `items[]` are immutable snapshots (product/seller refs + title, price, quantity at purchase). `paymentTransactions[]` embed each SSLCommerz attempt. One order may span several sellers (seller lives on the item). |
+| `orders`             | `orderNumber` (unique), `buyer` + immutable buyer snapshot, totals + `currency`, `status` (`pending_payment`→`paid`→`delivered`, `cancelled`/`refunded`/`failed`)       | `items[]` are immutable snapshots (product/seller refs + title, price, quantity at purchase). `paymentTransactions[]` embed each Stripe attempt. One order may span several sellers (seller lives on the item). |
 | `reviews`            | `rating` (integer 1–5), `body`, `verifiedPurchase`, `status` (`published`/`hidden`)                                                                                      | `product` + `buyer` unique (one review per buyer per product); optional `order` ref proving a verified purchase — set only by the review service. |
 | `sellerApplications` | store/contact fields, `status` (`pending`/`approved`/`rejected` + required rejection reason), `reviewedBy`/`reviewedAt`                                                 | `applicant` → `users`; approval promotes that user's role to `Seller`. Partial unique index allows only one pending application per applicant. |
 
@@ -229,7 +229,7 @@ Sales, Earnings, Reviews, Profile.
 - Reviews page is read-only: average rating, 5→1 distribution, and the
   seller's published reviews with verified-purchase badges.
 
-## Checkout & SSLCommerz Payments
+## Checkout & Stripe Payments
 
 - `POST /api/v1/orders/checkout` (JWT) builds a `pending_payment` order from
   the buyer's embedded cart, re-validating availability and re-pricing every
@@ -237,58 +237,42 @@ Sales, Earnings, Reviews, Profile.
   Line items are immutable snapshots (title, prices, seller at purchase
   time); subtotal/discount/grand total are computed server-side and the cart
   is cleared. `GET /orders/me[/:id]` lists the buyer's own orders.
-- `POST /api/v1/payments/initiate` (JWT, buyer must own the order) creates a
-  server-generated `tran_id`, records an `initiated` payment transaction, and
-  starts an SSLCommerz session (form POST to the gateway with server-side
-  store credentials, `SSLCOMMERZ_STORE_ID`/`SSLCOMMERZ_STORE_PASSWORD` env).
-  Returns the gateway redirect URL; sandbox/live and base URL are env-driven
-  (`SSLCOMMERZ_IS_SANDBOX`, `SSLCOMMERZ_BASE_URL`).
-- Callbacks `POST /payments/sslcommerz/{success,fail,cancel,ipn}`: browser
-  callbacks redirect (303) to `/checkout/result?status=…&order=…&id=…`; IPN
-  answers JSON. **Orders become paid only after validation through the
-  SSLCommerz validation API** (tran_id, amount, currency, and signature-side
-  status must all match the stored transaction). Invalid/wrong-amount
-  callbacks mark the transaction failed and leave the order pending for
-  retry; duplicate callbacks are idempotent (no double sales counting, via
-  an atomic pending→paid transition). Failed/cancelled attempts keep the
-  order payable with a fresh transaction. Client-supplied amounts/statuses
-  are never trusted. Automated seller payouts are out of scope.
-- Client: `/checkout` (subtotal/discount/total review → gateway redirect)
-  and `/checkout/result` (re-fetches the order by id with the buyer's JWT
-  and displays the DB-confirmed status, with a retry-payment action for
-  still-pending orders).
+- Stripe is the only payment gateway (official `stripe` SDK, server-side
+  credentials only). `POST /api/v1/payments/initiate` (JWT, buyer must own
+  the order, no client-supplied provider/amount) creates a Stripe Checkout
+  Session from the stored order amount, records an `initiated` embedded
+  payment transaction (`transactionId` = Checkout Session id,
+  `gatewayReference` = PaymentIntent id), and returns the Checkout redirect
+  URL. `GET /api/v1/payments/methods` reports Stripe availability. Free
+  (zero-total) orders skip the gateway and finalize server-side exactly once.
+- Paid status is applied **only** from signature-verified webhooks
+  (`POST /api/v1/payments/stripe/webhook`, raw body mounted before the JSON
+  parser and rate limiter): `checkout.session.completed`
+  (`payment_status=paid`), `async_payment_succeeded`, and
+  `payment_intent.succeeded` finalize through one atomic pending→paid
+  transition (amount/currency/metadata checked against the stored
+  transaction, duplicates idempotent — no double sales counting, no
+  duplicate emails); `async_payment_failed`/expiry mark the transaction
+  failed/cancelled and leave the order payable with a fresh transaction.
+  Browser success/cancel redirects never mark an order paid.
+  Client-supplied amounts/statuses are never trusted. Automated seller
+  payouts are out of scope.
+- Client: `/checkout` (subtotal/discount/total review → Stripe Checkout
+  redirect; pay button disabled when Stripe is unconfigured for paid
+  orders) and `/checkout/result` (re-fetches the order by id with the
+  buyer's JWT and displays the DB-confirmed status, with a retry-payment
+  action for still-pending orders).
 
-### Stripe (alternative gateway)
-
-Stripe Checkout is integrated server-side via the official `stripe` SDK as an
-independent alternative to SSLCommerz (both remain available;
-`GET /api/v1/payments/methods` reports which are configured, and checkout
-lets the buyer pick). Sessions are created server-side from the stored order
-amount (`POST /payments/initiate` with `provider: "stripe"`); the session id
-and PaymentIntent id are stored on the existing embedded payment transaction
-(`provider: "stripe"`, `transactionId` = Checkout Session id,
-`gatewayReference` = PaymentIntent id). Paid status is applied **only** from
-signature-verified webhooks (`POST /api/v1/payments/stripe/webhook`, raw body
-mounted before the JSON parser): `checkout.session.completed`
-(`payment_status=paid`), `async_payment_succeeded`, and
-`payment_intent.succeeded` finalize through the same atomic
-pending→paid transition as SSLCommerz (amount/currency/metadata checked
-against the stored transaction, duplicates idempotent);
-`async_payment_failed`/expiry mark the transaction failed/cancelled and
-leave the order payable. Success/cancel return to `/checkout/result`.
-
-**Eligibility (important):** as of the Stripe global-availability page,
-Bangladesh is **not** a supported merchant country, so a Bangladesh-based
-account cannot onboard directly; production use requires an entity in a
-supported country (e.g. a US company via Stripe Atlas) with local payout
-banking. BDT is also not a chargeable Stripe currency, so Stripe charges use
-`STRIPE_CURRENCY` (default `usd`) and convert BDT totals only via the
-explicit `STRIPE_BDT_PER_USD` rate. Until an eligible account exists, Stripe
-stays optional/unconfigured (503 on initiation, hidden/disabled in checkout)
-and SSLCommerz remains the production gateway for Bangladesh. Setup:
-`STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` from the Dashboard, register
-the webhook endpoint `<PUBLIC_API_URL>/api/v1/payments/stripe/webhook` for
-the checkout-session/payment-intent events above, and test locally with
+**Eligibility (important):** Stripe requires a merchant account domiciled
+in a Stripe-supported country (Bangladesh is not supported), so production
+use requires an entity in a supported country (e.g. a US company via
+Stripe Atlas) with local payout banking. BDT is not a chargeable Stripe
+currency, so charges use `STRIPE_CURRENCY` (default `usd`) and convert BDT
+totals only via the explicit `STRIPE_BDT_PER_USD` rate. Setup:
+`STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` from the Dashboard (both
+required in production), register the webhook endpoint
+`<PUBLIC_API_URL>/api/v1/payments/stripe/webhook` for the
+checkout-session/payment-intent events above, and test locally with
 `stripe listen --forward-to localhost:5000/api/v1/payments/stripe/webhook`.
 
 ## Authentication
@@ -419,9 +403,66 @@ The frontend (`/recommendations`, linked from the navbar as “AI Discover”
 and from Explore) provides natural-language search with suggestion chips,
 loading skeletons, per-result explanations, and empty/error states.
 
+## Wishlist, Comparison, Seller Verification & Notifications
+
+Still exactly six collections — everything below lives on the `users`
+document or in existing collections:
+
+- **Wishlist** (`users.wishlist` embedded ObjectIds): `GET /wishlist`,
+  `POST /wishlist/items`, `DELETE /wishlist/items/:productId` (JWT).
+  Duplicates → 409; only Approved products in active categories can be
+  added (shared purchasability check with cart). Heart toggles on product
+  cards/details and a `/wishlist` page (guests redirect to login).
+- **Comparison** (`GET /compare?ids=a,b,c`, public): up to three unique
+  purchasable products in requested order, with `missingIds` reported.
+  Selection state persists in localStorage via a global compare provider
+  with a floating compare bar (max 3, toast on overflow); `/compare`
+  renders a responsive side-by-side table highlighting best price and
+  highest rating, with add-to-cart actions.
+- **Seller verification** (`users.verificationStatus`: unverified → pending →
+  verified/rejected, plus portfolio/website/notes and reviewer fields):
+  sellers request via `POST /seller/verification/request` (`verifySeller`,
+  duplicate pending → 409); admins list and approve/reject (reason required)
+  via `/admin/seller-verifications`. Verified badges appear on featured
+  creators, product cards, and product-detail seller profiles; the seller
+  profile page shows request/status/rejection-reason UI.
+- **Product-update notifications** (embedded `users.notifications`):
+  important seller edits to an Approved product (which already return it to
+  Pending) notify every distinct verified purchaser via one `updateMany`
+  push. `GET /notifications/me`, `PATCH /me/:id/read`, and
+  `PATCH /me/read-all` (JWT, own notifications only) feed the navbar
+  notification bell with unread counts.
+
 ## Verification (this stage)
 
 - `client`: `npm run lint`, `npm run typecheck`, `npm run build`, dev server smoke test.
 - `server`: `npm run lint`, `npm run typecheck`, `npm run build`, API smoke tests
   (`GET /api/v1/health`, `GET /api/v1/health/database`, 400 on invalid query/JSON,
   404 JSON for an unknown route, CORS/Helmet/rate-limit headers, invalid-env exit).
+
+## Production readiness (final pass)
+
+- **Automated tests**: server Vitest+Supertest integration suite (`npm test`,
+  17 tests, in-memory MongoDB + mock Stripe/S3, no real credentials);
+  client Playwright E2E (`npm run test:e2e`, 5 tests, local mock API).
+- **Admin bootstrap**: `npm run bootstrap:admin` (server CLI, env credentials
+  only, refuses when an Admin exists or email is registered; no HTTP route).
+  `npm run seed:dev` upserts demo categories/products/accounts and refuses
+  in production. Verified live against the dev DB (seed idempotent; bootstrap
+  correctly refused — seed Admin already exists).
+- **Secure uploads**: short-lived presigned PUT URLs scoped to
+  `products/<sellerId>/…` with extension/MIME/size validation and HEAD
+  verification before product association; previews remain public-hosted.
+- **Transactional email**: nodemailer/SMTP from env, sent only from verified
+  backend events (first paid transition, application/product decisions,
+  product updates), exactly-once on duplicate callbacks, failures swallowed.
+  Unconfigured SMTP captures messages in dev/test.
+- **SEO/a11y/perf**: metadata/OpenGraph/canonical, dynamic `sitemap.xml`
+  (approved products), `robots.txt`, product JSON-LD, `noindex` private
+  routes (dashboard metadata + `X-Robots-Tag` middleware), lazy/async image
+  decoding; existing focus/ARIA/reduced-motion conventions preserved.
+- **Audit**: lint/typecheck/build clean in both repos, env-example coverage
+  complete, built-server smoke (health 200, unknown route 404, CORS
+  preflight 204). Not verified live: real Google OAuth, real gateway
+  transactions, real Gemini, production deployment/webhooks (no deployment
+  performed).

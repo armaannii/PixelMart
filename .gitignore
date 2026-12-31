@@ -1,6 +1,4 @@
 # client/ and server/ are separate Git repositories — do not track them here.
-client/
-server/
 node_modules/
 .env
 .env.local
